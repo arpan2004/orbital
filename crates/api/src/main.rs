@@ -1,5 +1,11 @@
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-use common::HealthResponse;
+use api::db;
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::get,
+};
+use common::{HealthResponse, LatestElementsResponse, ObjectSummary};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tracing_subscriber::EnvFilter;
 
@@ -19,7 +25,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     sqlx::migrate!("../../migrations").run(&pool).await?;
 
-    let app = Router::new().route("/health", get(health)).with_state(pool);
+    let app = Router::new()
+        .route("/health", get(health))
+        .route("/api/v1/objects", get(list_objects))
+        .route("/api/v1/objects/{catalog_id}/elements", get(get_elements))
+        .with_state(pool);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("listening on http://{bind}");
     axum::serve(listener, app)
@@ -39,4 +49,25 @@ async fn health(State(pool): State<PgPool>) -> (StatusCode, Json<HealthResponse>
         }
     };
     (code, Json(HealthResponse { status, database }))
+}
+
+async fn list_objects(State(pool): State<PgPool>) -> Result<Json<Vec<ObjectSummary>>, StatusCode> {
+    db::list_objects(&pool).await.map(Json).map_err(|error| {
+        tracing::error!(%error, "failed to list objects");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })
+}
+
+async fn get_elements(
+    State(pool): State<PgPool>,
+    Path(catalog_id): Path<u64>,
+) -> Result<Json<LatestElementsResponse>, StatusCode> {
+    match db::latest_elements(&pool, catalog_id).await {
+        Ok(Some(response)) => Ok(Json(response)),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(error) => {
+            tracing::error!(%error, %catalog_id, "failed to load elements");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
 }

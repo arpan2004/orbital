@@ -5,12 +5,21 @@
 
 use orbital_core::CatalogId;
 
+pub mod gp;
+
+pub mod client;
+
+/// Base URL for CelesTrak GP data.
+pub const CELESTRAK_BASE_URL: &str = "https://celestrak.org/NORAD/elements";
+
+/// GP query URL for one object at a given base, in CSV (CelesTrak's recommended format).
+pub fn gp_url_at(base_url: &str, object: CatalogId) -> String {
+    format!("{base_url}/gp.php?CATNR={}&FORMAT=csv", object.0)
+}
+
 /// GP query URL for one object, in CSV (CelesTrak's recommended format).
 pub fn gp_url(object: CatalogId) -> String {
-    format!(
-        "https://celestrak.org/NORAD/elements/gp.php?CATNR={}&FORMAT=csv",
-        object.0
-    )
+    gp_url_at(CELESTRAK_BASE_URL, object)
 }
 
 #[cfg(test)]

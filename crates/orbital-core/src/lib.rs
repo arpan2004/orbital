@@ -1,9 +1,11 @@
 //! Domain types. No HTTP, database or network code belongs here.
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 
 /// NORAD catalog number. Deliberately not limited to five digits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
 pub struct CatalogId(pub u64);
 
 /// Reference frame of a state vector.
