@@ -1,0 +1,22 @@
+name: orbital
+services:
+  db:
+    image: postgis/postgis:17-3.5
+    platform: linux/amd64 # emulated on Apple Silicon
+    environment:
+      POSTGRES_USER: orbital
+      POSTGRES_PASSWORD: orbital_dev_only
+      POSTGRES_DB: orbital
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U orbital -d orbital"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    profiles: ["cache"] # not needed until Phase 5
+    ports: ["127.0.0.1:6379:6379"]
+volumes:
+  pgdata:
