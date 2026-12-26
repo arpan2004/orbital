@@ -1,11 +1,16 @@
-use api::db;
+use api::{db, orbit};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::get,
 };
-use common::{HealthResponse, LatestElementsResponse, ObjectSummary};
+use chrono::{DateTime, Utc};
+use common::{
+    FrameName, HealthResponse, LatestElementsResponse, ObjectSummary, StateResponse,
+    TrajectoryResponse,
+};
+use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tracing_subscriber::EnvFilter;
 
@@ -29,6 +34,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(health))
         .route("/api/v1/objects", get(list_objects))
         .route("/api/v1/objects/{catalog_id}/elements", get(get_elements))
+        .route("/api/v1/objects/{catalog_id}/state", get(get_state))
+        .route(
+            "/api/v1/objects/{catalog_id}/trajectory",
+            get(get_trajectory),
+        )
         .with_state(pool);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("listening on http://{bind}");
@@ -70,4 +80,61 @@ async fn get_elements(
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
+}
+
+#[derive(Deserialize)]
+struct StateQuery {
+    time: Option<DateTime<Utc>>,
+    #[serde(default)]
+    frame: FrameName,
+}
+
+#[derive(Deserialize)]
+struct TrajectoryQuery {
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    #[serde(default = "default_step_seconds")]
+    step_seconds: i64,
+    #[serde(default)]
+    frame: FrameName,
+}
+
+fn default_step_seconds() -> i64 {
+    60
+}
+
+async fn get_state(
+    State(pool): State<PgPool>,
+    Path(catalog_id): Path<u64>,
+    Query(query): Query<StateQuery>,
+) -> Result<Json<StateResponse>, StatusCode> {
+    let time = query.time.unwrap_or_else(Utc::now);
+    orbit::get_state(&pool, catalog_id, time, query.frame)
+        .await
+        .map(Json)
+        .map_err(|error| {
+            tracing::error!(%error, %catalog_id, "failed to propagate state");
+            error.status()
+        })
+}
+
+async fn get_trajectory(
+    State(pool): State<PgPool>,
+    Path(catalog_id): Path<u64>,
+    Query(query): Query<TrajectoryQuery>,
+) -> Result<Json<TrajectoryResponse>, StatusCode> {
+    orbit::get_trajectory(
+        &pool,
+        catalog_id,
+        query.start,
+        query.end,
+        query.step_seconds,
+        query.frame,
+    )
+    .await
+    .map(Json)
+    .map_err(|error| {
+        tracing::error!(%error, %catalog_id, "failed to sample trajectory");
+        error.status()
+    })
 }

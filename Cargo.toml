@@ -11,6 +11,7 @@ publish = false
 common = { path = "crates/common" }
 ingestion = { path = "crates/ingestion" }
 orbital-core = { path = "crates/orbital-core" }
+propagation = { path = "crates/propagation" }
 
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }

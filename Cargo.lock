@@ -36,6 +36,7 @@ dependencies = [
  "dotenvy",
  "ingestion",
  "orbital-core",
+ "propagation",
  "serde",
  "serde_json",
  "sqlx",
@@ -1216,6 +1217,7 @@ name = "propagation"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "nalgebra",
  "orbital-core",
  "sgp4",
  "thiserror",

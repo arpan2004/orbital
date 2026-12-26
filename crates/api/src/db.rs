@@ -147,3 +147,23 @@ pub async fn latest_elements(
     .await?;
     row.map(LatestElementsResponse::try_from).transpose()
 }
+
+/// Load the newest stored GP record as typed elements for propagation.
+pub async fn latest_gp_record(
+    pool: &PgPool,
+    catalog_id: u64,
+) -> Result<Option<GpRecord>, StoreError> {
+    let id = i64::try_from(catalog_id)
+        .map_err(|_| StoreError::CatalogIdOutOfRange(catalog_id.to_string()))?;
+    let row: Option<(Json<GpRecord>,)> = sqlx::query_as(
+        "SELECT e.elements FROM orbital_elements e \
+         JOIN objects o ON o.id = e.object_id \
+         WHERE o.catalog_id = $1 \
+         ORDER BY e.epoch DESC \
+         LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(elements,)| elements.0))
+}

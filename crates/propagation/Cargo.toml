@@ -10,5 +10,6 @@ workspace = true
 [dependencies]
 orbital-core.workspace = true
 chrono.workspace = true
+nalgebra.workspace = true
 sgp4.workspace = true
 thiserror.workspace = true
