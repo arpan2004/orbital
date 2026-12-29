@@ -177,6 +177,7 @@ mod tests {
     use super::*;
 
     const ISS_CSV: &str = include_str!("../tests/fixtures/iss_gp.csv");
+    const MULTI_CSV: &str = include_str!("../tests/fixtures/multi_gp.csv");
 
     #[test]
     fn parses_real_iss_gp_csv() {
@@ -207,6 +208,19 @@ mod tests {
         assert_eq!(iss.bstar, 0.00010363506);
         assert_eq!(iss.mean_motion_dot_rev_day2, 0.00005465);
         assert_eq!(iss.mean_motion_ddot_rev_day3, 0.0);
+    }
+
+    #[test]
+    fn parses_multiple_records_and_six_digit_catalog_ids() {
+        let records = match parse_gp_csv(MULTI_CSV) {
+            Ok(records) => records,
+            Err(error) => panic!("multi-object fixture should parse: {error}"),
+        };
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].catalog_id, CatalogId(25544));
+        assert_eq!(records[1].catalog_id, CatalogId(123_456));
+        assert_eq!(records[1].object_name, "TEST OBJECT A");
+        assert_eq!(records[2].catalog_id, CatalogId(98_765));
     }
 
     #[test]

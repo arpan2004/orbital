@@ -9,7 +9,7 @@ use orbital_core::CatalogId;
 use thiserror::Error;
 use tokio::sync::Mutex;
 
-use crate::{CELESTRAK_BASE_URL, gp_url_at};
+use crate::{CELESTRAK_BASE_URL, InvalidGroup, gp_group_url_at, gp_url_at};
 
 /// Minimum spacing between downloads, matching CelesTrak's 2-hour GP update cycle.
 pub const MIN_DOWNLOAD_INTERVAL: Duration = Duration::from_secs(2 * 60 * 60);
@@ -22,6 +22,8 @@ pub enum FetchError {
     NonSuccess { status: u16 },
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    InvalidGroup(#[from] InvalidGroup),
 }
 
 /// Downloads GP CSV text while enforcing the provider's usage policy.
@@ -54,6 +56,17 @@ impl CelesTrakClient {
 
     /// Fetch the GP CSV for one object. Returns the raw body for `parse_gp_csv`.
     pub async fn fetch_gp(&self, object: CatalogId) -> Result<String, FetchError> {
+        self.download(&gp_url_at(&self.base_url, object)).await
+    }
+
+    /// Fetch the GP CSV for a whole CelesTrak group (e.g. `stations`).
+    pub async fn fetch_gp_group(&self, group: &str) -> Result<String, FetchError> {
+        let url = gp_group_url_at(&self.base_url, group)?;
+        self.download(&url).await
+    }
+
+    /// Enforce the download interval, then stop on any non-200 response.
+    async fn download(&self, url: &str) -> Result<String, FetchError> {
         {
             let last = self.last_download.lock().await;
             if let Some(at) = *last {
@@ -66,20 +79,17 @@ impl CelesTrakClient {
             }
         }
 
-        let response = self
-            .http
-            .get(gp_url_at(&self.base_url, object))
-            .send()
-            .await?;
+        // Stamp before sending so even a failed attempt uses up the 2-hour slot.
+        *self.last_download.lock().await = Some(Instant::now());
+
+        let response = self.http.get(url).send().await?;
         let status = response.status();
         if status != reqwest::StatusCode::OK {
             return Err(FetchError::NonSuccess {
                 status: status.as_u16(),
             });
         }
-        let body = response.text().await?;
-        *self.last_download.lock().await = Some(Instant::now());
-        Ok(body)
+        Ok(response.text().await?)
     }
 }
 
@@ -91,6 +101,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     const ISS_CSV: &str = include_str!("../tests/fixtures/iss_gp.csv");
+    const MULTI_CSV: &str = include_str!("../tests/fixtures/multi_gp.csv");
 
     /// Minimal one-shot HTTP server serving a fixed status and body.
     async fn spawn_mock(status: u16, body: &'static str) -> Result<String, std::io::Error> {
@@ -134,6 +145,29 @@ mod tests {
             matches!(err, FetchError::NonSuccess { status: 503 }),
             "{err}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetches_and_parses_group_gp_csv() -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_mock(200, MULTI_CSV).await?;
+        let client = CelesTrakClient::with_base_url(base, Duration::ZERO)?;
+        let body = client.fetch_gp_group("stations").await?;
+        let records = parse_gp_csv(&body)?;
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[1].catalog_id, CatalogId(123_456));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_group_before_request() -> Result<(), Box<dyn std::error::Error>> {
+        let base = spawn_mock(200, ISS_CSV).await?;
+        let client = CelesTrakClient::with_base_url(base, Duration::ZERO)?;
+        let err = match client.fetch_gp_group("active&FORMAT=json").await {
+            Ok(_) => panic!("invalid group must fail"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, FetchError::InvalidGroup(_)), "{err}");
         Ok(())
     }
 

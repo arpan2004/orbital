@@ -10,9 +10,10 @@ screen close approaches, show them on a 3D globe.
 - Axum routes: `/health`, `/api/v1/objects`, `/api/v1/objects/{catalog_id}/elements`,
   `/state` (`?time=&frame=teme|ecef`), `/trajectory` (`?start=&end=&step_seconds=&frame=`);
   `sqlx::migrate!("../../migrations")` runs at startup.
-- `ingestion`: CelesTrak GP CSV client (2-hour limit, stop on non-200), parser/validator,
-  saved real ISS fixture; `api` store + `ingest_gp` CLI populate `objects` / `orbital_elements`
-  (append-only) and log `ingestion_runs`. `separation_km` tested.
+- `ingestion`: CelesTrak GP CSV client (single object or group, 2-hour limit, stop on non-200),
+  parser/validator, saved real ISS + multi-object fixtures; `api` store + `ingest_gp` CLI
+  populate `objects` / `orbital_elements` (append-only) and log `ingestion_runs`.
+  `separation_km` tested. Live `stations` group loaded 17 real objects (6-digit IDs included).
 - `propagation`: `Sgp4Propagator` (AFSPC/WGS72), tested GMST TEME→ECEF conversion,
   trusted SGP4 reference fixture; predictions carry element epoch and freshness.
   Time scales, frames, and limitations: `docs/orbital-mechanics.md`.
@@ -29,10 +30,12 @@ screen close approaches, show them on a 3D globe.
     (cd apps/web && npm ci && npm run dev)  # http://localhost:3000
     ./scripts/check.sh                # pre-commit gate: cargo fmt --check, clippy -D warnings, cargo test --workspace, web lint + build
     cargo test -p screening           # single crate; `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` for focused checks
-    cargo run -p api --bin ingest_gp -- --csv crates/ingestion/tests/fixtures/iss_gp.csv
+    cargo run -p api --bin ingest_gp -- --csv crates/ingestion/tests/fixtures/multi_gp.csv
+    cargo run -p api --bin ingest_gp -- --group stations   # live CelesTrak, 2-hour limit
+    cargo run -p api --bin ingest_gp -- --catnr 25544      # single live object
 
 Gotchas:
-- `cargo run -p api --bin ingest_gp` without `--csv` fetches live ISS GP (2-hour limit); `crates/api/Cargo.toml` sets `default-run = "api"` so `cargo run -p api` still picks the server.
+- `cargo run -p api --bin ingest_gp` without arguments fetches live ISS GP; `--group <name>` fetches a CelesTrak group, `--catnr <id>` a single object, `--csv <path>` a saved fixture. Live downloads enforce the 2-hour limit via both `CelesTrakClient` and the `celestrak` rows in `ingestion_runs` (file ingests log `provider='csv'` and do not consume that quota). `crates/api/Cargo.toml` sets `default-run = "api"` so `cargo run -p api` still picks the server.
 - `crates/api/tests/db.rs` needs `DATABASE_URL`; it silently skips when unset. Mock-server HTTP tests in `ingestion` need no DB or network.
 - Postgres 17 + PostGIS runs on **127.0.0.1:5433** (`postgis/postgis:17-3.5`, `linux/amd64` emulated on Apple Silicon); `DATABASE_URL` in `.env` points there. API needs the DB up before it starts.
 - Workspace lints (`Cargo.toml`): `unsafe_code = "forbid"`, `clippy::unwrap_used` / `expect_used = "warn"` (denied by check.sh).
