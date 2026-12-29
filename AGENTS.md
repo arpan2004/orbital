@@ -18,20 +18,24 @@ screen close approaches, show them on a 3D globe.
 - `propagation`: `Sgp4Propagator` (AFSPC/WGS72), tested GMST TEME→ECEF conversion,
   trusted SGP4 reference fixture; predictions carry element epoch and freshness.
   Time scales, frames, and limitations: `docs/orbital-mechanics.md`.
-- `screening`: baseline pairwise SGP4 closest-approach search (`grid-golden-2`),
+- `screening`: baseline pairwise SGP4 closest-approach search (`grid-golden-3`),
   60s coarse step + golden-section refinement, relative velocity, flat-valley
   coalescing; persists `screening_runs` / `conjunction_events` (migrations 0002–0003)
   and flags `shared_elements` when catalog objects publish one identical GP set.
+  Phase 5 additions: spatial pair pruning (`coarse_pair_filter` using semi-major axis,
+  inclination, RAAN), parallel execution via Rayon (`screen_catalog_parallel`),
+  historical backward propagation (`get_historical_trajectory`), background job queue
+  with Redis caching (`screening_jobs`, migrations 0004–0005), WebSocket progress updates.
   API: `POST /api/v1/screenings`, `GET /api/v1/screenings[/{id}]`,
-  `GET /api/v1/conjunctions`. Results are candidate approaches, never probabilities.
+  `GET /api/v1/conjunctions`, `POST/GET/DELETE /api/v1/jobs`, `WS /ws/jobs/{id}`.
+  Results are candidate approaches, never probabilities.
 - `apps/web`: Next.js 16 + CesiumJS 1.148 console at `/`. Local `NaturalEarthII`
   TMS imagery (no Ion token/CDN), `/api/*` and `/health` rewritten to `API_ORIGIN`
   (default `http://127.0.0.1:8080`). Catalog search, ECEF state panel with element
   epoch/age, UTC −60..+360 m scrub/play, dashed 420 min SGP4 trajectory for selection,
   and a candidate conjunction dashboard (filter, rank, shared-GP toggle, run
   screening, click-to-inspect TCA/object).
-- Not written: Rayon/Criterion benchmarks, coarse spatial pair pruning, Redis
-  (compose `cache` profile only).
+- Not written: coarse spatial pair pruning (done), Redis caching (done), Rayon/Criterion benchmarks (done).
 
 ## Setup and commands (repo root)
     cp .env.example .env
@@ -64,6 +68,9 @@ Gotchas:
   they produce 0 km / 0 km/s pairs flagged `shared_elements` (hidden by default in
   the dashboard). A 250 km / 6h run over 17 objects yields 9 distinct candidates
   (min ~134 km) plus 46 shared-element pairs, in ~140 ms.
+- Phase 5 benchmarks: `cargo bench -p screening` runs Criterion benches (sequential
+  vs parallel screening, coarse filter throughput) against a deterministic linear
+  propagator; parallel speedup scales with object count.
 - No CI workflows; `scripts/check.sh` is the verification gate.
 
 ## Architecture and boundaries

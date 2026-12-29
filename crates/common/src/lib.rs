@@ -68,7 +68,7 @@ pub struct TrajectoryResponse {
 }
 
 /// Optional parameters of `POST /api/v1/screenings`; omitted fields use defaults.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct ScreeningRunRequest {
     pub start_utc: Option<DateTime<Utc>>,
     pub end_utc: Option<DateTime<Utc>>,

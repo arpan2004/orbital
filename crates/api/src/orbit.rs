@@ -174,3 +174,70 @@ pub async fn get_trajectory(
         samples,
     })
 }
+
+/// Get a historical trajectory (backwards in time from element epoch).
+/// This propagates SGP4 backwards from the element epoch to show where the object
+/// was in the past. The `start` must be before or at the element epoch, and `end`
+/// must be at or after `start` but not after the element epoch.
+pub async fn get_historical_trajectory(
+    pool: &PgPool,
+    catalog_id: u64,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    step_seconds: i64,
+    frame: FrameName,
+) -> Result<TrajectoryResponse, OrbitError> {
+    if step_seconds <= 0 {
+        return Err(OrbitError::BadRequest(
+            "step_seconds must be positive".to_owned(),
+        ));
+    }
+    if end < start {
+        return Err(OrbitError::BadRequest(
+            "end must not precede start".to_owned(),
+        ));
+    }
+
+    // Get the element epoch to validate the time window
+    let record = db::latest_gp_record(pool, catalog_id)
+        .await?
+        .ok_or(OrbitError::UnknownObject(catalog_id))?;
+    let element_epoch = record.epoch_utc;
+
+    if start > element_epoch {
+        return Err(OrbitError::BadRequest(format!(
+            "historical trajectory start must be at or before element epoch ({})",
+            element_epoch
+        )));
+    }
+    if end > element_epoch {
+        return Err(OrbitError::BadRequest(format!(
+            "historical trajectory end must be at or before element epoch ({})",
+            element_epoch
+        )));
+    }
+
+    let sample_count = (end - start).num_seconds() / step_seconds + 1;
+    if sample_count as usize > MAX_TRAJECTORY_SAMPLES {
+        return Err(OrbitError::BadRequest(format!(
+            "trajectory would have {sample_count} samples; limit is {MAX_TRAJECTORY_SAMPLES}"
+        )));
+    }
+
+    let propagator = propagator_for(pool, catalog_id).await?;
+    let states = propagator.sample_trajectory(CatalogId(catalog_id), start, end, step_seconds)?;
+    let samples = states
+        .into_iter()
+        .map(|state| {
+            let state = convert_to_frame(&state, frame_of(frame))?;
+            Ok(state_response(state, catalog_id, SOURCE))
+        })
+        .collect::<Result<Vec<_>, OrbitError>>()?;
+    Ok(TrajectoryResponse {
+        catalog_id,
+        frame,
+        source: SOURCE.to_owned(),
+        step_seconds,
+        samples,
+    })
+}

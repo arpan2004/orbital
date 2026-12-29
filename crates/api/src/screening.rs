@@ -9,7 +9,10 @@ use common::{ConjunctionEventResponse, FrameName, ScreeningRunRequest, Screening
 use ingestion::gp::GpRecord;
 use orbital_core::CatalogId;
 use propagation::Sgp4Propagator;
-use screening::{ALGORITHM_VERSION, CandidateEvent, ScreeningConfig, screen_catalog};
+use screening::{
+    ALGORITHM_VERSION, CandidateEvent, ElementSummary, ScreeningConfig, ScreeningError,
+    screen_catalog, screen_pair,
+};
 use sqlx::{FromRow, PgPool, types::Json};
 use thiserror::Error;
 
@@ -19,13 +22,13 @@ const DEFAULT_WINDOW_HOURS: i64 = 6;
 const MAX_WINDOW_HOURS: i64 = 24;
 const DEFAULT_STEP_SECONDS: i64 = 60;
 const MIN_STEP_SECONDS: i64 = 10;
-const MAX_STEP_SECONDS: i64 = 600;
-const DEFAULT_THRESHOLD_KM: f64 = 250.0;
-const MAX_THRESHOLD_KM: f64 = 10_000.0;
-const MAX_OBJECTS: usize = 200;
-const MAX_EVENTS_PER_RUN: usize = 5_000;
-const MAX_CONJUNCTION_LIMIT: i64 = 200;
-const SOURCE: &str = "celestrak";
+pub(crate) const MAX_STEP_SECONDS: i64 = 600;
+pub(crate) const DEFAULT_THRESHOLD_KM: f64 = 250.0;
+pub(crate) const MAX_THRESHOLD_KM: f64 = 10_000.0;
+pub(crate) const MAX_OBJECTS: usize = 200;
+pub(crate) const MAX_EVENTS_PER_RUN: usize = 5_000;
+pub(crate) const MAX_CONJUNCTION_LIMIT: i64 = 200;
+pub(crate) const SOURCE: &str = "celestrak";
 
 #[derive(Debug, Error)]
 pub enum ScreeningServiceError {
@@ -164,7 +167,9 @@ impl TryFrom<ConjunctionRow> for ConjunctionEventResponse {
     }
 }
 
-fn resolve_config(request: &ScreeningRunRequest) -> Result<ScreeningConfig, ScreeningServiceError> {
+pub(crate) fn resolve_config(
+    request: &ScreeningRunRequest,
+) -> Result<ScreeningConfig, ScreeningServiceError> {
     let start_utc = request.start_utc.unwrap_or_else(Utc::now);
     let end_utc = request
         .end_utc
@@ -202,7 +207,9 @@ fn resolve_config(request: &ScreeningRunRequest) -> Result<ScreeningConfig, Scre
 }
 
 /// Load the newest GP record for every cataloged object.
-async fn latest_gp_records(pool: &PgPool) -> Result<Vec<(u64, GpRecord)>, ScreeningServiceError> {
+pub(crate) async fn latest_gp_records(
+    pool: &PgPool,
+) -> Result<Vec<(u64, GpRecord)>, ScreeningServiceError> {
     let rows = sqlx::query_as::<_, LatestGpRow>(
         "SELECT DISTINCT ON (o.id) o.catalog_id, e.elements \
          FROM objects o JOIN orbital_elements e ON e.object_id = o.id \
@@ -312,6 +319,84 @@ pub async fn run_screening(
     get_screening_run(pool, run_id).await
 }
 
+/// Run screening with progress callback, supporting parallel execution and coarse filtering.
+pub async fn run_screening_with_progress<F>(
+    propagator: &Sgp4Propagator,
+    ids: &[CatalogId],
+    config: &ScreeningConfig,
+    element_summaries: Option<&std::collections::HashMap<CatalogId, ElementSummary>>,
+    mut progress_cb: F,
+) -> Result<Vec<CandidateEvent>, ScreeningServiceError>
+where
+    F: FnMut(usize, usize, Option<&str>),
+{
+    use rayon::iter::IntoParallelRefIterator;
+    use rayon::prelude::*;
+
+    config.validate()?;
+
+    let pairs: Vec<(CatalogId, CatalogId)> = if let Some(summaries) = element_summaries {
+        ids.iter()
+            .enumerate()
+            .flat_map(|(i, &a)| {
+                ids[i + 1..]
+                    .iter()
+                    .filter_map(move |&b| {
+                        if let (Some(sa), Some(sb)) = (summaries.get(&a), summaries.get(&b)) {
+                            if screening::coarse_pair_filter(sa, sb, config.threshold_km) {
+                                Some((a, b))
+                            } else {
+                                None
+                            }
+                        } else {
+                            Some((a, b))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    } else {
+        ids.iter()
+            .enumerate()
+            .flat_map(|(i, &a)| {
+                ids[i + 1..]
+                    .iter()
+                    .map(move |&b| (a, b))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+
+    let total_pairs = pairs.len();
+    let mut events = Vec::new();
+    let mut done = 0;
+
+    // Process in batches to allow progress updates
+    for chunk in pairs.chunks(100) {
+        let chunk_events: Result<Vec<Vec<CandidateEvent>>, ScreeningError> = chunk
+            .par_iter()
+            .map(|&(a, b)| screen_pair(propagator, a, b, config))
+            .collect();
+
+        for ev in chunk_events? {
+            events.extend(ev);
+        }
+
+        done += chunk.len();
+        let current_pair = chunk.last().map(|(a, b)| format!("{}/{}", a.0, b.0));
+        progress_cb(done, total_pairs, current_pair.as_deref());
+    }
+
+    events.sort_by(|a, b| {
+        a.min_separation_km
+            .total_cmp(&b.min_separation_km)
+            .then_with(|| a.time_of_closest_approach.cmp(&b.time_of_closest_approach))
+            .then_with(|| a.object_a.cmp(&b.object_a))
+            .then_with(|| a.object_b.cmp(&b.object_b))
+    });
+    Ok(events)
+}
+
 /// Two catalog entries can share one GP element set (e.g. docked spacecraft).
 /// CelesTrak still gives each object its own name, international designator and
 /// revolution count, so compare only the orbital elements and drag parameters.
@@ -327,7 +412,7 @@ fn same_orbital_elements(a: &GpRecord, b: &GpRecord) -> bool {
     left == right
 }
 
-async fn insert_event(
+pub(crate) async fn insert_event(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     run_id: i64,
     event: &CandidateEvent,

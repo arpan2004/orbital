@@ -13,3 +13,8 @@ propagation.workspace = true
 chrono.workspace = true
 nalgebra.workspace = true
 thiserror.workspace = true
+rayon.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
