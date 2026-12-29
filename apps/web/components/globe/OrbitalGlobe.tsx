@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ObjectSummary, StateResponse, TrajectoryResponse } from "@/lib/api";
+import { distanceKm, lerpVec, sampleTrajectoryPosition } from "@/lib/interpolate";
 
 type CesiumModule = typeof import("cesium");
 type CesiumViewer = InstanceType<CesiumModule["Viewer"]>;
@@ -10,10 +11,12 @@ type CesiumCartesian2 = InstanceType<CesiumModule["Cartesian2"]>;
 
 interface OrbitalGlobeProps {
   objects: ObjectSummary[];
-  states: Record<number, StateResponse>;
+  anchorStates: Record<number, StateResponse>;
   selectedCatalogId: number | null;
   trajectory: TrajectoryResponse | null;
   trajectoryLoading: boolean;
+  playing: boolean;
+  getSimTimeMs: () => number;
   onSelectObject: (catalogId: number) => void;
 }
 
@@ -21,6 +24,7 @@ const KM_TO_M = 1000;
 const ACCENT = "#3B82F6";
 const MUTED_MARKER = "#94A3B8";
 const TRAJECTORY = "#60A5FA";
+const SNAP_EPSILON_KM = 350;
 
 function toCartesian(Cesium: CesiumModule, positionKm: [number, number, number]) {
   return new Cesium.Cartesian3(
@@ -32,10 +36,12 @@ function toCartesian(Cesium: CesiumModule, positionKm: [number, number, number])
 
 export default function OrbitalGlobe({
   objects,
-  states,
+  anchorStates,
   selectedCatalogId,
   trajectory,
   trajectoryLoading,
+  playing,
+  getSimTimeMs,
   onSelectObject,
 }: OrbitalGlobeProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -43,16 +49,31 @@ export default function OrbitalGlobe({
   const cesiumRef = useRef<CesiumModule | null>(null);
   const focusedCatalogRef = useRef<number | null>(null);
   const onSelectRef = useRef(onSelectObject);
+  const entitiesRef = useRef<Map<number, CesiumEntity>>(new Map());
+  const displayPositionsRef = useRef<Map<number, [number, number, number]>>(new Map());
+  const trajectoryRef = useRef<TrajectoryResponse | null>(trajectory);
+  const selectedIdRef = useRef<number | null>(selectedCatalogId);
+  const playingRef = useRef(playing);
+  const getSimTimeMsRef = useRef(getSimTimeMs);
+  const anchorStatesRef = useRef(anchorStates);
+  const rafRef = useRef<number | null>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     onSelectRef.current = onSelectObject;
-  }, [onSelectObject]);
+    trajectoryRef.current = trajectory;
+    selectedIdRef.current = selectedCatalogId;
+    playingRef.current = playing;
+    getSimTimeMsRef.current = getSimTimeMs;
+    anchorStatesRef.current = anchorStates;
+  }, [onSelectObject, trajectory, selectedCatalogId, playing, getSimTimeMs, anchorStates]);
 
   useEffect(() => {
     let disposed = false;
     let viewer: CesiumViewer | null = null;
+    const entities = entitiesRef.current;
+    const positions = displayPositionsRef.current;
 
     async function init() {
       const container = containerRef.current;
@@ -122,36 +143,39 @@ export default function OrbitalGlobe({
     return () => {
       disposed = true;
       setReady(false);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+      entities.clear();
+      positions.clear();
       viewer?.destroy();
       viewerRef.current = null;
       cesiumRef.current = null;
     };
   }, []);
 
+  // Create/update entities and static trajectory. Positions for the selected object
+  // are driven by the animation loop below (no React state updates per frame).
   useEffect(() => {
     const Cesium = cesiumRef.current;
     const viewer = viewerRef.current;
     if (!ready || !Cesium || !viewer) return;
 
-    const existing = new Map<string, CesiumEntity>();
-    for (const entity of viewer.entities.values) {
-      existing.set(String(entity.id), entity);
-    }
-
-    const activeIds = new Set<string>();
+    const active = new Set<number>();
     for (const object of objects) {
-      const state = states[object.catalog_id];
+      const state = anchorStates[object.catalog_id];
       if (!state) continue;
-      const id = `object-${object.catalog_id}`;
-      activeIds.add(id);
+      active.add(object.catalog_id);
       const selected = object.catalog_id === selectedCatalogId;
-      const position = toCartesian(Cesium, state.position_km);
+      const target = state.position_km;
+      const prev = displayPositionsRef.current.get(object.catalog_id);
+      // Snap if first render or selection/time jump is large; otherwise keep current.
+      const positionKm =
+        !prev || distanceKm(prev, target) > SNAP_EPSILON_KM ? target : prev;
+      displayPositionsRef.current.set(object.catalog_id, positionKm);
       const point = {
         pixelSize: selected ? 10 : 6,
         color: Cesium.Color.fromCssColorString(selected ? ACCENT : MUTED_MARKER),
-        outlineColor: Cesium.Color.fromCssColorString(
-          selected ? "#F8FAFC" : "#0B0B10",
-        ),
+        outlineColor: Cesium.Color.fromCssColorString(selected ? "#F8FAFC" : "#0B0B10"),
         outlineWidth: selected ? 2 : 1,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       };
@@ -170,31 +194,33 @@ export default function OrbitalGlobe({
           }
         : undefined;
 
-      const current = existing.get(id);
-      if (current) {
-        current.position = new Cesium.ConstantPositionProperty(position);
-        current.point = new Cesium.PointGraphics(point);
-        current.label = label ? new Cesium.LabelGraphics(label) : undefined;
+      const existing = entitiesRef.current.get(object.catalog_id);
+      if (existing) {
+        existing.position = new Cesium.ConstantPositionProperty(toCartesian(Cesium, positionKm));
+        existing.point = new Cesium.PointGraphics(point);
+        existing.label = label ? new Cesium.LabelGraphics(label) : undefined;
       } else {
-        viewer.entities.add({
-          id,
-          position,
+        const entity = viewer.entities.add({
+          id: `object-${object.catalog_id}`,
+          position: toCartesian(Cesium, positionKm),
           point,
           label,
         });
+        entitiesRef.current.set(object.catalog_id, entity);
       }
     }
 
-    for (const [id, entity] of existing) {
-      if (id.startsWith("object-") && !activeIds.has(id)) {
+    for (const [catalogId, entity] of entitiesRef.current) {
+      if (!active.has(catalogId)) {
         viewer.entities.remove(entity);
+        entitiesRef.current.delete(catalogId);
+        displayPositionsRef.current.delete(catalogId);
       }
     }
 
     const trajectoryId = "trajectory";
-    const oldTrajectory = existing.get(trajectoryId);
+    const oldTrajectory = viewer.entities.getById(trajectoryId);
     if (oldTrajectory) viewer.entities.remove(oldTrajectory);
-
     if (trajectory && trajectory.samples.length > 1) {
       viewer.entities.add({
         id: trajectoryId,
@@ -211,15 +237,51 @@ export default function OrbitalGlobe({
         },
       });
     }
-
     viewer.scene.requestRender();
-  }, [ready, objects, states, selectedCatalogId, trajectory]);
+  }, [ready, objects, anchorStates, selectedCatalogId, trajectory]);
 
-  // Focus the camera once when a new object is selected, not on every time step.
+  // Smooth motion: interpolate selected object's position from trajectory samples.
   useEffect(() => {
     const Cesium = cesiumRef.current;
     const viewer = viewerRef.current;
-    const state = selectedCatalogId === null ? undefined : states[selectedCatalogId];
+    if (!ready || !Cesium || !viewer) return;
+
+    let cancelled = false;
+    const animate = () => {
+      if (cancelled) return;
+      const catalogId = selectedIdRef.current;
+      const samples = trajectoryRef.current?.samples ?? [];
+      if (catalogId !== null && samples.length > 1) {
+        const target = sampleTrajectoryPosition(samples, getSimTimeMsRef.current());
+        const entity = entitiesRef.current.get(catalogId);
+        if (target && entity) {
+          const prev = displayPositionsRef.current.get(catalogId);
+          // Snap on large jumps (selection/time scrub), ease slightly during playback.
+          const next =
+            !prev || distanceKm(prev, target) > SNAP_EPSILON_KM
+              ? target
+              : lerpVec(prev, target, playingRef.current ? 0.35 : 1);
+          displayPositionsRef.current.set(catalogId, next);
+          entity.position = new Cesium.ConstantPositionProperty(toCartesian(Cesium, next));
+          viewer.scene.requestRender();
+        }
+      }
+      rafRef.current = requestAnimationFrame(animate);
+    };
+
+    rafRef.current = requestAnimationFrame(animate);
+    return () => {
+      cancelled = true;
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    };
+  }, [ready]);
+
+  // Focus the camera once when a new object is selected.
+  useEffect(() => {
+    const Cesium = cesiumRef.current;
+    const viewer = viewerRef.current;
+    const state = selectedCatalogId === null ? undefined : anchorStates[selectedCatalogId];
     if (!ready || !Cesium || !viewer || !state || focusedCatalogRef.current === selectedCatalogId) {
       return;
     }
@@ -229,7 +291,7 @@ export default function OrbitalGlobe({
       destination: Cesium.Cartesian3.multiplyByScalar(position, 2.6, new Cesium.Cartesian3()),
       duration: 0.8,
     });
-  }, [ready, selectedCatalogId, states]);
+  }, [ready, selectedCatalogId, anchorStates]);
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-background">
@@ -259,7 +321,7 @@ export default function OrbitalGlobe({
         </span>
         <span className="flex items-center gap-2">
           <span className="inline-block h-0.5 w-4 border-t-2 border-dashed border-[#60A5FA]" />
-          Future propagation (+90 min, SGP4)
+          Future propagation (SGP4 trajectory)
           {trajectoryLoading && (
             <span className="h-2.5 w-2.5 animate-spin rounded-full border border-border border-t-accent" />
           )}

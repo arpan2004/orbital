@@ -43,6 +43,9 @@ Gotchas:
   via `window.CESIUM_BASE_URL = "/cesium/"` + dynamic `import("cesium")`; its CSS is a
   `<link>` in `app/layout.tsx` (Turbopack's Tailwind plugin rejects remote CSS `@import`).
   API returns ECEF km; Cesium uses metres and `ArcType.NONE` for orbiting polylines.
+  Playback animates via `requestAnimationFrame` + linear interpolation over a
+  `/trajectory` window (`lib/interpolate.ts`) with no API calls per frame; don't
+  drive time by refetching state on a short interval.
 - No CI workflows; `scripts/check.sh` is the verification gate.
 
 ## Architecture and boundaries

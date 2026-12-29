@@ -73,12 +73,13 @@ export function fetchTrajectory(
   catalogId: number,
   startUtc: string,
   endUtc: string,
+  stepSeconds = 60,
   signal?: AbortSignal,
 ): Promise<TrajectoryResponse> {
   const params = new URLSearchParams({
     start: startUtc,
     end: endUtc,
-    step_seconds: "60",
+    step_seconds: String(stepSeconds),
     frame: "ecef",
   });
   return getJson<TrajectoryResponse>(`/api/v1/objects/${catalogId}/trajectory?${params}`, signal);

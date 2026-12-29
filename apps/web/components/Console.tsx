@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import OrbitalGlobe from "@/components/globe/OrbitalGlobe";
 import TimeControls from "@/components/globe/TimeControls";
 import ObjectCatalog from "@/components/objects/ObjectCatalog";
@@ -17,14 +24,20 @@ import {
   type TrajectoryResponse,
 } from "@/lib/api";
 import { utcClock } from "@/lib/format";
+import { sampleTrajectoryState } from "@/lib/interpolate";
 
-const TRAJECTORY_MINUTES = 90;
+const TRAJECTORY_MINUTES = 120; // covers the entire -60..+120 min scrub range
 const MIN_OFFSET_MINUTES = -60;
 const MAX_OFFSET_MINUTES = 120;
-const STEP_MINUTES = 5;
+const PLAY_SPEED = 60; // simulation seconds per real second
+const RENDER_STEP_SECONDS = 30; // SGP4 sample spacing; globe interpolates between samples
 
 function wholeSecondNow(): number {
   return Math.floor(Date.now() / 1000) * 1000;
+}
+
+function clampOffsetMs(offsetMs: number): number {
+  return Math.min(MAX_OFFSET_MINUTES * 60_000, Math.max(MIN_OFFSET_MINUTES * 60_000, offsetMs));
 }
 
 // Live UTC clock as an external store: no synchronous setState in effects,
@@ -64,9 +77,20 @@ export default function Console() {
     () => clockSnapshot,
     () => "",
   );
-  // null means "follow live time"; any value is an offset selected by the user.
-  const [selectedTimeMs, setSelectedTimeMs] = useState<number | null>(null);
+  // null means "follow live time"; a value is a user-selected anchor time.
+  const [anchorMs, setAnchorMs] = useState<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  // Throttled label time while playing; globe animates imperatively via refs.
+  const [playLabelIso, setPlayLabelIso] = useState<string | null>(null);
+  const playBaseMsRef = useRef<number>(0);
+  const playStartedAtRef = useRef<number>(0);
+  const playingRef = useRef(playing);
+  const anchorRef = useRef(anchorMs);
+  useEffect(() => {
+    playingRef.current = playing;
+    anchorRef.current = anchorMs;
+  }, [playing, anchorMs]);
+
   const [objects, setObjects] = useState<ObjectSummary[]>([]);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [stateSnapshot, setStateSnapshot] = useState<{
@@ -101,23 +125,27 @@ export default function Console() {
     return () => controller.abort();
   }, []);
 
-  // Second-aligned fetch time avoids refetching on every render while live.
-  const selectedIso = useMemo(
-    () =>
-      selectedTimeMs === null
-        ? clockIso
-          ? `${clockIso.slice(0, 19)}Z`
-          : ""
-        : new Date(selectedTimeMs).toISOString(),
-    [selectedTimeMs, clockIso],
-  );
+  const nowMs = clockIso ? Date.parse(clockIso) : 0;
 
+  // Stable fetch anchor. During playback this does NOT change every frame.
+  // In live mode, quantize to 60s to avoid refetching every second; the globe
+  // interpolates smoothly from the fetched SGP4 trajectory window.
+  const fetchIso = useMemo(() => {
+    if (anchorMs === null) {
+      return clockIso ? `${clockIso.slice(0, 16)}:00Z` : "";
+    }
+    const quantized =
+      Math.floor(anchorMs / (RENDER_STEP_SECONDS * 1000)) * (RENDER_STEP_SECONDS * 1000);
+    return new Date(quantized).toISOString();
+  }, [anchorMs, clockIso]);
+
+  // Fetch real SGP4 states for all objects at the stable anchor.
   useEffect(() => {
-    if (!selectedIso || objects.length === 0) return;
+    if (!fetchIso || objects.length === 0) return;
     const controller = new AbortController();
     Promise.allSettled(
       objects.map((object) =>
-        fetchState(object.catalog_id, selectedIso, controller.signal),
+        fetchState(object.catalog_id, fetchIso, controller.signal),
       ),
     ).then((results) => {
       if (controller.signal.aborted) return;
@@ -125,89 +153,142 @@ export default function Console() {
       for (const result of results) {
         if (result.status === "fulfilled") values[result.value.catalog_id] = result.value;
       }
-      setStateSnapshot({ iso: selectedIso, values });
+      setStateSnapshot({ iso: fetchIso, values });
     });
     return () => controller.abort();
-  }, [objects, selectedIso]);
+  }, [objects, fetchIso]);
 
+  // Fetch a trajectory window once per anchor/selection. Playback interpolates locally.
   useEffect(() => {
-    if (!selectedIso || selectedCatalogId === null) return;
+    if (!fetchIso || selectedCatalogId === null) return;
     const controller = new AbortController();
     const endIso = new Date(
-      new Date(selectedIso).getTime() + TRAJECTORY_MINUTES * 60_000,
+      new Date(fetchIso).getTime() + TRAJECTORY_MINUTES * 60_000,
     ).toISOString();
-    fetchTrajectory(selectedCatalogId, selectedIso, endIso, controller.signal)
+    fetchTrajectory(selectedCatalogId, fetchIso, endIso, RENDER_STEP_SECONDS, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
-          setTrajectorySnapshot({ iso: selectedIso, catalogId: selectedCatalogId, data });
+          setTrajectorySnapshot({ iso: fetchIso, catalogId: selectedCatalogId, data });
         }
       })
       .catch((cause) => {
         if (!controller.signal.aborted) setError(errorMessage(cause));
       });
     return () => controller.abort();
-  }, [selectedIso, selectedCatalogId]);
+  }, [fetchIso, selectedCatalogId]);
+
+  // Current simulation time for the globe. No React state updates per frame.
+  const getSimTimeMs = useCallback(() => {
+    const anchor = anchorRef.current;
+    if (anchor === null) return Date.now();
+    if (!playingRef.current) return anchor;
+    const elapsedMs = performance.now() - playStartedAtRef.current;
+    const raw = playBaseMsRef.current + elapsedMs * PLAY_SPEED;
+    const min = Date.now() + MIN_OFFSET_MINUTES * 60_000;
+    const max = Date.now() + MAX_OFFSET_MINUTES * 60_000;
+    if (raw > max) {
+      playBaseMsRef.current = min;
+      playStartedAtRef.current = performance.now();
+      return min;
+    }
+    if (raw < min) return min;
+    return raw;
+  }, []);
 
   useEffect(() => {
     if (!playing) return;
-    const timer = setInterval(() => {
-      setSelectedTimeMs((previous) => {
-        const now = wholeSecondNow();
-        const next = (previous ?? now) + STEP_MINUTES * 60_000;
-        return next > now + MAX_OFFSET_MINUTES * 60_000
-          ? now + MIN_OFFSET_MINUTES * 60_000
-          : next;
-      });
-    }, 500);
-    return () => clearInterval(timer);
-  }, [playing]);
+    playBaseMsRef.current = anchorRef.current ?? wholeSecondNow();
+    playStartedAtRef.current = performance.now();
+    const id = setInterval(() => {
+      const ms = getSimTimeMs();
+      const max = Date.now() + MAX_OFFSET_MINUTES * 60_000;
+      if (ms >= max) {
+        setPlaying(false);
+        setAnchorMs(max);
+        setPlayLabelIso(null);
+        return;
+      }
+      setPlayLabelIso(new Date(ms).toISOString());
+    }, 250);
+    return () => clearInterval(id);
+  }, [playing, getSimTimeMs]);
 
-  const nowMs = clockIso ? Date.parse(clockIso) : 0;
+  const displayStateMs =
+    playing && playLabelIso ? Date.parse(playLabelIso) : anchorMs;
   const offsetMinutes =
-    selectedTimeMs === null || nowMs === 0
+    displayStateMs === null || nowMs === 0
       ? 0
-      : Math.round((selectedTimeMs - nowMs) / 60_000);
+      : Math.round((displayStateMs - nowMs) / 60_000);
 
   const handleOffsetChange = useCallback((minutes: number) => {
     setPlaying(false);
+    setPlayLabelIso(null);
     const clamped = Math.min(MAX_OFFSET_MINUTES, Math.max(MIN_OFFSET_MINUTES, minutes));
-    setSelectedTimeMs(wholeSecondNow() + clamped * 60_000);
+    setAnchorMs(wholeSecondNow() + clamped * 60_000);
   }, []);
 
   const handleStep = useCallback((deltaMinutes: number) => {
     setPlaying(false);
+    setPlayLabelIso(null);
     const now = wholeSecondNow();
-    const base = selectedTimeMs ?? now;
-    const next = Math.min(
-      MAX_OFFSET_MINUTES * 60_000,
-      Math.max(MIN_OFFSET_MINUTES * 60_000, (base - now) + deltaMinutes * 60_000),
-    );
-    setSelectedTimeMs(now + next);
-  }, [selectedTimeMs]);
+    const base = anchorMs ?? now;
+    const nextOffset = clampOffsetMs(base - now + deltaMinutes * 60_000);
+    setAnchorMs(now + nextOffset);
+  }, [anchorMs]);
 
   const handleResetNow = useCallback(() => {
     setPlaying(false);
-    setSelectedTimeMs(null);
+    setPlayLabelIso(null);
+    setAnchorMs(null);
   }, []);
+
+  const handleTogglePlay = useCallback(() => {
+    if (!playing) {
+      const start = anchorRef.current ?? wholeSecondNow();
+      setAnchorMs(start);
+      playBaseMsRef.current = start;
+      playStartedAtRef.current = performance.now();
+      setPlayLabelIso(new Date(start).toISOString());
+      setPlaying(true);
+      return;
+    }
+    // Freeze on the same quantized sample boundary used for API fetches so the
+    // panel and globe agree without a snap on the next state refresh.
+    const stepMs = RENDER_STEP_SECONDS * 1000;
+    const frozen = Math.floor(getSimTimeMs() / stepMs) * stepMs;
+    setAnchorMs(frozen);
+    setPlayLabelIso(null);
+    setPlaying(false);
+  }, [playing, getSimTimeMs]);
 
   const selectedObject = useMemo(
     () => objects.find((object) => object.catalog_id === selectedCatalogId) ?? null,
     [objects, selectedCatalogId],
   );
-  const states = stateSnapshot.iso === selectedIso ? stateSnapshot.values : {};
-  const selectedState =
-    selectedCatalogId === null ? null : (states[selectedCatalogId] ?? null);
   const trajectory =
     trajectorySnapshot &&
-    trajectorySnapshot.iso === selectedIso &&
+    trajectorySnapshot.iso === fetchIso &&
     trajectorySnapshot.catalogId === selectedCatalogId
       ? trajectorySnapshot.data
       : null;
   const trajectoryLoading =
-    selectedIso !== "" &&
+    fetchIso !== "" &&
     selectedCatalogId !== null &&
     trajectory === null;
+  const anchorState =
+    selectedCatalogId === null ? null : (stateSnapshot.values[selectedCatalogId] ?? null);
+  // Panel follows the selected object's interpolated state during playback.
+  const selectedState =
+    playing && anchorState && trajectory && playLabelIso
+      ? (sampleTrajectoryState(trajectory.samples, Date.parse(playLabelIso)) ?? anchorState)
+      : anchorState;
   const databaseUp = health?.status === "ok" && health.database === "up";
+  const selectedIso =
+    playing && playLabelIso
+      ? playLabelIso
+      : anchorMs !== null
+        ? new Date(anchorMs).toISOString()
+        : (fetchIso || "1970-01-01T00:00:00Z");
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground lg:h-screen">
@@ -262,29 +343,39 @@ export default function Console() {
             objects={objects}
             selectedCatalogId={selectedCatalogId}
             loading={loading}
-            onSelect={setSelectedCatalogId}
+            onSelect={(id) => {
+              setPlaying(false);
+              setPlayLabelIso(null);
+              setSelectedCatalogId(id);
+            }}
           />
         </aside>
 
         <section className="order-1 flex min-h-[52vh] flex-col lg:order-2 lg:min-h-0">
           <TimeControls
-            selectedIso={selectedIso || "1970-01-01T00:00:00Z"}
+            selectedIso={selectedIso}
             offsetMinutes={offsetMinutes}
             playing={playing}
             disabled={objects.length === 0}
             onOffsetChange={handleOffsetChange}
             onStep={handleStep}
-            onTogglePlay={() => setPlaying((value) => !value)}
+            onTogglePlay={handleTogglePlay}
             onResetNow={handleResetNow}
           />
           <div className="relative min-h-0 flex-1">
             <OrbitalGlobe
               objects={objects}
-              states={states}
+              anchorStates={stateSnapshot.values}
               selectedCatalogId={selectedCatalogId}
               trajectory={trajectory}
               trajectoryLoading={trajectoryLoading}
-              onSelectObject={setSelectedCatalogId}
+              playing={playing}
+              getSimTimeMs={getSimTimeMs}
+              onSelectObject={(id) => {
+                setPlaying(false);
+                setPlayLabelIso(null);
+                setSelectedCatalogId(id);
+              }}
             />
           </div>
         </section>
