@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE screening_jobs SET pairs_total = $2 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03ad93f255dcf5bda52fdfc53292a920cdd82cb38e0f7edb8cc2c008e2448d45"
+}

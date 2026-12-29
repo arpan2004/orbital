@@ -1,0 +1,20 @@
+# Exclude build artifacts and large directories
+target/
+apps/web/.next/
+apps/web/node_modules/
+*.log
+.DS_Store
+
+# Exclude IDE and editor directories
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Exclude git
+.git/
+.gitignore
+
+# Exclude temporary files
+*.tmp
+*.temp

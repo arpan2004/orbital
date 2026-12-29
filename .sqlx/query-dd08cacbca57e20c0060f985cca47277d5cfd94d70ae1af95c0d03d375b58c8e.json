@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE screening_jobs\n        SET status = 'running', started_at = now(), progress = 0.0\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dd08cacbca57e20c0060f985cca47277d5cfd94d70ae1af95c0d03d375b58c8e"
+}

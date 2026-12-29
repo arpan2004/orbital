@@ -118,14 +118,25 @@ pub async fn create_screening_job(
 
 /// Get job status and progress.
 pub async fn get_job(pool: &PgPool, job_id: Uuid) -> Result<JobProgress, JobError> {
-    let row = sqlx::query!(
+    #[derive(sqlx::FromRow)]
+    struct JobRow {
+        id: uuid::Uuid,
+        status: String,
+        progress: f64,
+        current_pair: Option<String>,
+        pairs_total: i64,
+        pairs_done: i64,
+        updated_at: chrono::DateTime<chrono::Utc>,
+    }
+
+    let row = sqlx::query_as::<_, JobRow>(
         r#"
         SELECT id, status, progress, current_pair, pairs_total, pairs_done, updated_at
         FROM screening_jobs
         WHERE id = $1
         "#,
-        job_id
     )
+    .bind(job_id)
     .fetch_optional(pool)
     .await?
     .ok_or(JobError::NotFound(job_id))?;
