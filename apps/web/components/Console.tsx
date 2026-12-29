@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import ConjunctionDashboard from "@/components/conjunctions/ConjunctionDashboard";
 import OrbitalGlobe from "@/components/globe/OrbitalGlobe";
 import TimeControls from "@/components/globe/TimeControls";
 import ObjectCatalog from "@/components/objects/ObjectCatalog";
@@ -18,6 +19,7 @@ import {
   fetchObjects,
   fetchState,
   fetchTrajectory,
+  type ConjunctionEventResponse,
   type HealthResponse,
   type ObjectSummary,
   type StateResponse,
@@ -25,10 +27,8 @@ import {
 } from "@/lib/api";
 import { utcClock } from "@/lib/format";
 import { sampleTrajectoryState } from "@/lib/interpolate";
+import { MAX_OFFSET_MINUTES, MIN_OFFSET_MINUTES, TRAJECTORY_MINUTES } from "@/lib/time";
 
-const TRAJECTORY_MINUTES = 120; // covers the entire -60..+120 min scrub range
-const MIN_OFFSET_MINUTES = -60;
-const MAX_OFFSET_MINUTES = 120;
 const PLAY_SPEED = 60; // simulation seconds per real second
 const RENDER_STEP_SECONDS = 30; // SGP4 sample spacing; globe interpolates between samples
 
@@ -103,6 +103,7 @@ export default function Console() {
     data: TrajectoryResponse;
   } | null>(null);
   const [selectedCatalogId, setSelectedCatalogId] = useState<number | null>(null);
+  const [selectedEventId, setSelectedEventId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -223,6 +224,7 @@ export default function Console() {
   const handleOffsetChange = useCallback((minutes: number) => {
     setPlaying(false);
     setPlayLabelIso(null);
+    setSelectedEventId(null);
     const clamped = Math.min(MAX_OFFSET_MINUTES, Math.max(MIN_OFFSET_MINUTES, minutes));
     setAnchorMs(wholeSecondNow() + clamped * 60_000);
   }, []);
@@ -230,6 +232,7 @@ export default function Console() {
   const handleStep = useCallback((deltaMinutes: number) => {
     setPlaying(false);
     setPlayLabelIso(null);
+    setSelectedEventId(null);
     const now = wholeSecondNow();
     const base = anchorMs ?? now;
     const nextOffset = clampOffsetMs(base - now + deltaMinutes * 60_000);
@@ -239,11 +242,22 @@ export default function Console() {
   const handleResetNow = useCallback(() => {
     setPlaying(false);
     setPlayLabelIso(null);
+    setSelectedEventId(null);
     setAnchorMs(null);
+  }, []);
+
+  // Jump the console to the candidate's TCA and select one of the pair.
+  const handleInspectEvent = useCallback((event: ConjunctionEventResponse) => {
+    setPlaying(false);
+    setPlayLabelIso(null);
+    setSelectedEventId(event.id);
+    setAnchorMs(Date.parse(event.time_of_closest_approach));
+    setSelectedCatalogId(event.catalog_id_a);
   }, []);
 
   const handleTogglePlay = useCallback(() => {
     if (!playing) {
+      setSelectedEventId(null);
       const start = anchorRef.current ?? wholeSecondNow();
       setAnchorMs(start);
       playBaseMsRef.current = start;
@@ -346,6 +360,7 @@ export default function Console() {
             onSelect={(id) => {
               setPlaying(false);
               setPlayLabelIso(null);
+              setSelectedEventId(null);
               setSelectedCatalogId(id);
             }}
           />
@@ -362,7 +377,7 @@ export default function Console() {
             onTogglePlay={handleTogglePlay}
             onResetNow={handleResetNow}
           />
-          <div className="relative min-h-0 flex-1">
+          <div className="relative min-h-[45vh] min-w-0 flex-1 lg:min-h-0">
             <OrbitalGlobe
               objects={objects}
               anchorStates={stateSnapshot.values}
@@ -374,10 +389,16 @@ export default function Console() {
               onSelectObject={(id) => {
                 setPlaying(false);
                 setPlayLabelIso(null);
+                setSelectedEventId(null);
                 setSelectedCatalogId(id);
               }}
             />
           </div>
+          <ConjunctionDashboard
+            objectsReady={objects.length > 0}
+            selectedEventId={selectedEventId}
+            onInspectEvent={handleInspectEvent}
+          />
         </section>
 
         <aside className="order-3 min-h-0 border-t border-border lg:border-t-0 lg:border-l">

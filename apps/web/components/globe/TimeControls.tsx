@@ -1,6 +1,7 @@
 "use client";
 
 import { utcDateTime } from "@/lib/format";
+import { MAX_OFFSET_MINUTES, MIN_OFFSET_MINUTES } from "@/lib/time";
 
 interface TimeControlsProps {
   selectedIso: string;
@@ -101,8 +102,8 @@ export default function TimeControls({
       <input
         id="time-offset"
         type="range"
-        min={-60}
-        max={120}
+        min={MIN_OFFSET_MINUTES}
+        max={MAX_OFFSET_MINUTES}
         step={1}
         value={offsetMinutes}
         disabled={disabled}
@@ -112,9 +113,9 @@ export default function TimeControls({
         className="mt-2 h-1.5 w-full cursor-pointer accent-accent disabled:cursor-not-allowed disabled:opacity-40"
       />
       <div className="flex justify-between font-mono text-[10px] text-secondary">
-        <span>−60m</span>
+        <span>{MIN_OFFSET_MINUTES}m</span>
         <span>NOW</span>
-        <span>+120m</span>
+        <span>+{MAX_OFFSET_MINUTES}m</span>
       </div>
     </div>
   );

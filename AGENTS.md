@@ -8,7 +8,8 @@ screen close approaches, show them on a 3D globe.
 
 ## Current state (verified)
 - Axum routes: `/health`, `/api/v1/objects`, `/api/v1/objects/{catalog_id}/elements`,
-  `/state` (`?time=&frame=teme|ecef`), `/trajectory` (`?start=&end=&step_seconds=&frame=`);
+  `/state` (`?time=&frame=teme|ecef`), `/trajectory` (`?start=&end=&step_seconds=&frame=`),
+  `POST/GET /api/v1/screenings`, `GET /api/v1/screenings/{id}`, `GET /api/v1/conjunctions`;
   `sqlx::migrate!("../../migrations")` runs at startup.
 - `ingestion`: CelesTrak GP CSV client (single object or group, 2-hour limit, stop on non-200),
   parser/validator, saved real ISS + multi-object fixtures; `api` store + `ingest_gp` CLI
@@ -17,11 +18,20 @@ screen close approaches, show them on a 3D globe.
 - `propagation`: `Sgp4Propagator` (AFSPC/WGS72), tested GMST TEME→ECEF conversion,
   trusted SGP4 reference fixture; predictions carry element epoch and freshness.
   Time scales, frames, and limitations: `docs/orbital-mechanics.md`.
+- `screening`: baseline pairwise SGP4 closest-approach search (`grid-golden-2`),
+  60s coarse step + golden-section refinement, relative velocity, flat-valley
+  coalescing; persists `screening_runs` / `conjunction_events` (migrations 0002–0003)
+  and flags `shared_elements` when catalog objects publish one identical GP set.
+  API: `POST /api/v1/screenings`, `GET /api/v1/screenings[/{id}]`,
+  `GET /api/v1/conjunctions`. Results are candidate approaches, never probabilities.
 - `apps/web`: Next.js 16 + CesiumJS 1.148 console at `/`. Local `NaturalEarthII`
   TMS imagery (no Ion token/CDN), `/api/*` and `/health` rewritten to `API_ORIGIN`
   (default `http://127.0.0.1:8080`). Catalog search, ECEF state panel with element
-  epoch/age, UTC time scrub/play, and dashed +90 min SGP4 trajectory for selection.
-- Not written: screening search, Rayon/Criterion, Redis (compose `cache` profile only).
+  epoch/age, UTC −60..+360 m scrub/play, dashed 420 min SGP4 trajectory for selection,
+  and a candidate conjunction dashboard (filter, rank, shared-GP toggle, run
+  screening, click-to-inspect TCA/object).
+- Not written: Rayon/Criterion benchmarks, coarse spatial pair pruning, Redis
+  (compose `cache` profile only).
 
 ## Setup and commands (repo root)
     cp .env.example .env
@@ -49,6 +59,11 @@ Gotchas:
   Playback animates via `requestAnimationFrame` + linear interpolation over a
   `/trajectory` window (`lib/interpolate.ts`) with no API calls per frame; don't
   drive time by refetching state on a short interval.
+- Screening defaults: 6h window, 60s coarse step, 250 km threshold, 200 event cap.
+  CelesTrak `stations` includes docked modules sharing one Keplerian element set;
+  they produce 0 km / 0 km/s pairs flagged `shared_elements` (hidden by default in
+  the dashboard). A 250 km / 6h run over 17 objects yields 9 distinct candidates
+  (min ~134 km) plus 46 shared-element pairs, in ~140 ms.
 - No CI workflows; `scripts/check.sh` is the verification gate.
 
 ## Architecture and boundaries

@@ -66,3 +66,54 @@ pub struct TrajectoryResponse {
     pub step_seconds: i64,
     pub samples: Vec<StateResponse>,
 }
+
+/// Optional parameters of `POST /api/v1/screenings`; omitted fields use defaults.
+#[derive(Debug, Default, Deserialize)]
+pub struct ScreeningRunRequest {
+    pub start_utc: Option<DateTime<Utc>>,
+    pub end_utc: Option<DateTime<Utc>>,
+    pub step_seconds: Option<i64>,
+    pub threshold_km: Option<f64>,
+}
+
+/// Metadata for one completed screening run.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScreeningRunResponse {
+    pub id: i64,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub window_start: DateTime<Utc>,
+    pub window_end: DateTime<Utc>,
+    pub step_seconds: i64,
+    pub threshold_km: f64,
+    pub algorithm_version: String,
+    pub frame: FrameName,
+    pub source: String,
+    pub objects_screened: i64,
+    pub pairs_evaluated: i64,
+    pub candidates_found: i64,
+    pub status: String,
+    pub duration_ms: Option<i64>,
+    pub events_truncated: bool,
+    pub error_summary: Option<String>,
+}
+
+/// One candidate close approach from a screening run. Not a collision probability.
+#[derive(Debug, Clone, Serialize)]
+pub struct ConjunctionEventResponse {
+    pub id: i64,
+    pub screening_run_id: i64,
+    pub catalog_id_a: u64,
+    pub name_a: String,
+    pub catalog_id_b: u64,
+    pub name_b: String,
+    pub time_of_closest_approach: DateTime<Utc>,
+    pub min_separation_km: f64,
+    pub relative_velocity_km_s: f64,
+    pub element_epoch_a: DateTime<Utc>,
+    pub element_epoch_b: DateTime<Utc>,
+    pub threshold_km: f64,
+    pub algorithm_version: String,
+    /// True when both objects share one GP element set (e.g. docked spacecraft).
+    pub shared_elements: bool,
+}

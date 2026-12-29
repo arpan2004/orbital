@@ -16,6 +16,7 @@ dotenvy.workspace = true
 ingestion.workspace = true
 orbital-core.workspace = true
 propagation.workspace = true
+screening.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

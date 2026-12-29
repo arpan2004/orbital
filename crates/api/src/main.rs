@@ -1,14 +1,14 @@
-use api::{db, orbit};
+use api::{db, orbit, screening};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
 use chrono::{DateTime, Utc};
 use common::{
-    FrameName, HealthResponse, LatestElementsResponse, ObjectSummary, StateResponse,
-    TrajectoryResponse,
+    ConjunctionEventResponse, FrameName, HealthResponse, LatestElementsResponse, ObjectSummary,
+    ScreeningRunRequest, ScreeningRunResponse, StateResponse, TrajectoryResponse,
 };
 use serde::Deserialize;
 use sqlx::{PgPool, postgres::PgPoolOptions};
@@ -39,6 +39,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/v1/objects/{catalog_id}/trajectory",
             get(get_trajectory),
         )
+        .route(
+            "/api/v1/screenings",
+            post(start_screening).get(list_screenings),
+        )
+        .route("/api/v1/screenings/{id}", get(get_screening))
+        .route("/api/v1/conjunctions", get(list_conjunctions))
         .with_state(pool);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     tracing::info!("listening on http://{bind}");
@@ -135,6 +141,77 @@ async fn get_trajectory(
     .map(Json)
     .map_err(|error| {
         tracing::error!(%error, %catalog_id, "failed to sample trajectory");
+        error.status()
+    })
+}
+
+async fn start_screening(
+    State(pool): State<PgPool>,
+    Json(request): Json<ScreeningRunRequest>,
+) -> Result<(StatusCode, Json<ScreeningRunResponse>), StatusCode> {
+    screening::run_screening(&pool, &request)
+        .await
+        .map(|run| (StatusCode::CREATED, Json(run)))
+        .map_err(|error| {
+            tracing::error!(%error, "screening failed");
+            error.status()
+        })
+}
+
+#[derive(Deserialize)]
+struct RunsQuery {
+    limit: Option<i64>,
+}
+
+async fn list_screenings(
+    State(pool): State<PgPool>,
+    Query(query): Query<RunsQuery>,
+) -> Result<Json<Vec<ScreeningRunResponse>>, StatusCode> {
+    screening::list_screening_runs(&pool, query.limit.unwrap_or(10))
+        .await
+        .map(Json)
+        .map_err(|error| {
+            tracing::error!(%error, "failed to list screening runs");
+            error.status()
+        })
+}
+
+async fn get_screening(
+    State(pool): State<PgPool>,
+    Path(id): Path<i64>,
+) -> Result<Json<ScreeningRunResponse>, StatusCode> {
+    screening::get_screening_run(&pool, id)
+        .await
+        .map(Json)
+        .map_err(|error| {
+            tracing::error!(%error, %id, "failed to load screening run");
+            error.status()
+        })
+}
+
+#[derive(Deserialize)]
+struct ConjunctionsQuery {
+    run_id: Option<i64>,
+    max_separation_km: Option<f64>,
+    limit: Option<i64>,
+}
+
+async fn list_conjunctions(
+    State(pool): State<PgPool>,
+    Query(query): Query<ConjunctionsQuery>,
+) -> Result<Json<Vec<ConjunctionEventResponse>>, StatusCode> {
+    screening::list_conjunctions(
+        &pool,
+        &screening::ConjunctionFilter {
+            run_id: query.run_id,
+            max_separation_km: query.max_separation_km,
+            limit: query.limit.unwrap_or(50),
+        },
+    )
+    .await
+    .map(Json)
+    .map_err(|error| {
+        tracing::error!(%error, "failed to list conjunctions");
         error.status()
     })
 }

@@ -60,7 +60,7 @@ fn frame_name(frame: Frame) -> FrameName {
     }
 }
 
-fn elements_from_record(record: &GpRecord) -> Result<Elements, OrbitError> {
+pub(crate) fn elements_from_record(record: &GpRecord) -> Result<Elements, OrbitError> {
     let classification = match record.classification_type.as_str() {
         "U" => Classification::Unclassified,
         "C" => Classification::Classified,

@@ -37,6 +37,7 @@ dependencies = [
  "ingestion",
  "orbital-core",
  "propagation",
+ "screening",
  "serde",
  "serde_json",
  "sqlx",
@@ -1467,8 +1468,11 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 name = "screening"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "nalgebra",
  "orbital-core",
+ "propagation",
+ "thiserror",
 ]
 
 [[package]]

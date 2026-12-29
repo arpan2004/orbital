@@ -9,4 +9,7 @@ workspace = true
 
 [dependencies]
 orbital-core.workspace = true
+propagation.workspace = true
+chrono.workspace = true
 nalgebra.workspace = true
+thiserror.workspace = true
